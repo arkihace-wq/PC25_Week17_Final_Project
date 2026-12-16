@@ -1,0 +1,18 @@
+field_name,data_type,unit,description,is_target,transformation_notes
+order_id,string,ID,Unique transaction identifier,No,Kept as identifier; 0 duplicates
+order_date,Date (YYYY-MM-DD),Date,Order placement date (2021-01-01 to 2025-12-31),No,Parsed to Date; aggregated monthly for TS
+sales_channel,categorical,Channel,"Order channel (Mobile App, Website, Marketplace, Social Media)",No,Factor variable
+shipping_method,categorical,Method,"Shipping service tier (Standard, Express, Economy, Same Day)",No,Factor with Standard as reference
+warehouse,categorical,Warehouse,Fulfillment warehouse code (WH-001 to WH-019),No,Factor variable
+region,categorical,Region,"Geographic region (South, Central, West, East, North)",No,Factor variable
+customer_segment,categorical,Segment,"Customer segment (Consumer, Premium, VIP, Business)",No,Factor variable
+customer_age,integer,Years,Customer age in years,No,Numeric integer
+quantity,integer,Units,Number of units ordered,No,Numeric integer; predictor
+discount_amount,numeric,USD,Discount amount applied in USD,No,Numeric continuous
+shipping_cost,numeric,USD,Order shipping cost in USD,No,Numeric continuous
+net_sales,numeric,USD,"Net sales revenue in USD (Completed, USD filter)",No,Continuous outcome for OLS & monthly TS
+profit,numeric,USD,Order profit in USD,No,Numeric continuous
+estimated_delivery_days,numeric,Days,Estimated delivery duration in days,No,Continuous covariate in ANCOVA
+delivery_days,numeric,Days,Actual delivery duration in days,No,Continuous outcome for ANOVA & ANCOVA
+delivery_status,categorical,Status,"Delivery outcome (On Time, Delayed, Early)",No,Used to derive binary target is_delayed
+is_delayed,binary (0/1),Indicator,"1 if delivery_status == 'Delayed', else 0",Yes (Target),Binary target for logistic classification

@@ -1,0 +1,149 @@
+---
+title: "PC25 Week 17 Final Project: Industry Statistical Analytics & Predictive Intelligence System"
+author: "Ariel Clemence Arcangel Prado (Group 01 — PC25)"
+date: "2026-12-16"
+output:
+  html_document:
+    toc: true
+    toc_float: true
+    theme: flatly
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, warning = FALSE, message = FALSE)
+```
+
+## 1. Executive Summary & Dataset Filtering
+This report presents a reproducible R analytics workflow for completed USD orders (`N = 67,978`) filtered from `ecommerce_sales_customer_analytics_150k.csv` (`datascikhan/E-Commerce Sales Analytics Dataset`) and saved as `05_Cleaned_Dataset.csv` (`17` columns, `0` duplicates, `0` missing values, with direct PII columns excluded).
+
+```{r load-data}
+library(dplyr)
+library(ggplot2)
+library(car)
+library(pROC)
+
+set.seed(2026)
+data_path <- if (file.exists("data/processed/05_Cleaned_Dataset.csv")) {
+  "data/processed/05_Cleaned_Dataset.csv"
+} else {
+  "05_Cleaned_Dataset.csv"
+}
+
+orders <- read.csv(data_path, stringsAsFactors = FALSE) %>%
+  mutate(
+    order_date      = as.Date(order_date),
+    shipping_method = factor(shipping_method, levels = c("Standard", "Express", "Economy", "Same Day")),
+    sales_channel   = factor(sales_channel, levels = c("Website", "Mobile App", "Marketplace", "Social Media")),
+    is_delayed      = as.integer(is_delayed)
+  )
+
+cat(sprintf("Rows: %d | Duplicates: %d | Missing: %d | Delayed Rate: %.2f%%\n",
+            nrow(orders), sum(duplicated(orders)), sum(is.na(orders)),
+            mean(orders$is_delayed) * 100))
+```
+
+## 2. One-Way ANOVA & Type II ANCOVA (Actual Delivery Days)
+```{r anova-ancova}
+anova_fit <- aov(delivery_days ~ shipping_method, data = orders)
+print(summary(anova_fit))
+
+ancova_fit <- lm(delivery_days ~ shipping_method + estimated_delivery_days, data = orders)
+print(car::Anova(ancova_fit, type = "II"))
+```
+
+```{r plot-delivery, fig.width=7.5, fig.height=4.2}
+ggplot(orders, aes(x = shipping_method, y = delivery_days, fill = shipping_method)) +
+  geom_boxplot(alpha = 0.85, outlier.alpha = 0.15, show.legend = FALSE) +
+  labs(
+    title = "Actual Delivery Days Across Shipping Methods (Completed USD Orders)",
+    x = "Shipping Method",
+    y = "Actual Delivery Days"
+  ) +
+  theme_minimal()
+```
+
+## 3. Multiple Linear Regression (Net Sales in USD)
+```{r ols-regression}
+ols_fit <- lm(net_sales ~ quantity + discount_amount + shipping_cost + shipping_method + sales_channel,
+              data = orders)
+print(summary(ols_fit))
+print(car::vif(ols_fit))
+```
+
+## 4. Binary Logistic Classification (70/30 Stratified Holdout)
+```{r logistic-classification}
+set.seed(2026)
+idx_1 <- which(orders$is_delayed == 1)
+idx_0 <- which(orders$is_delayed == 0)
+tr_idx <- c(sample(idx_1, floor(0.7 * length(idx_1))),
+            sample(idx_0, floor(0.7 * length(idx_0))))
+
+train_df <- orders[tr_idx, ]
+test_df  <- orders[-tr_idx, ]
+
+logit_fit <- glm(is_delayed ~ estimated_delivery_days + quantity + shipping_cost + shipping_method,
+                 data = train_df, family = binomial())
+print(round(exp(coef(logit_fit)), 3))
+
+prob_te <- predict(logit_fit, newdata = test_df, type = "response")
+pred_te <- ifelse(prob_te >= 0.50, 1, 0)
+cm <- table(
+  Actual = factor(test_df$is_delayed, levels = c(0, 1)),
+  Predicted = factor(pred_te, levels = c(0, 1))
+)
+print(cm)
+
+acc  <- sum(diag(cm)) / sum(cm)
+prec <- ifelse(sum(cm[, "1"]) > 0, cm["1", "1"] / sum(cm[, "1"]), 0)
+rec  <- ifelse(sum(cm["1", ]) > 0, cm["1", "1"] / sum(cm["1", ]), 0)
+f1   <- ifelse((prec + rec) > 0, 2 * prec * rec / (prec + rec), 0)
+auc  <- as.numeric(pROC::auc(test_df$is_delayed, prob_te))
+
+cat(sprintf("Accuracy: %.4f | Precision: %.4f | Recall: %.4f | F1: %.4f | ROC-AUC: %.4f\n",
+            acc, prec, rec, f1, auc))
+```
+
+## 5. Monthly Time-Series & 12-Month Chronological Holdout Forecast
+```{r timeseries-forecast, fig.width=7.5, fig.height=4.0}
+ts_df <- orders %>%
+  mutate(ym = as.Date(format(order_date, "%Y-%m-01"))) %>%
+  group_by(ym) %>%
+  summarise(sales_k = sum(net_sales) / 1000, .groups = "drop") %>%
+  arrange(ym) %>%
+  mutate(
+    t = row_number(),
+    sin12 = sin(2 * pi * t / 12),
+    cos12 = cos(2 * pi * t / 12),
+    q4 = ifelse(as.integer(format(ym, "%m")) %in% c(11, 12), 1, 0)
+  )
+
+tr_ts <- ts_df[1:48, ]
+te_ts <- ts_df[49:60, ]
+
+ts_fit <- lm(sales_k ~ t + sin12 + cos12 + q4, data = tr_ts)
+fc_pred <- predict(ts_fit, newdata = te_ts, interval = "prediction")
+te_ts$fc_k <- fc_pred[, "fit"]
+te_ts$lo_k <- fc_pred[, "lwr"]
+te_ts$hi_k <- fc_pred[, "upr"]
+
+rmse_ts <- sqrt(mean((te_ts$sales_k - te_ts$fc_k)^2))
+mape_ts <- mean(abs((te_ts$sales_k - te_ts$fc_k) / te_ts$sales_k)) * 100
+cat(sprintf("12-Month Holdout RMSE: USD %.2fk | MAPE: %.2f%%\n", rmse_ts, mape_ts))
+
+ggplot() +
+  geom_line(data = tr_ts, aes(x = ym, y = sales_k, color = "Train (2021-2024)"), linewidth = 1) +
+  geom_line(data = te_ts, aes(x = ym, y = sales_k, color = "Holdout Actual (2025)"), linewidth = 1) +
+  geom_line(data = te_ts, aes(x = ym, y = fc_k, color = "Forecast (2025)"), linetype = "dashed", linewidth = 1) +
+  geom_ribbon(data = te_ts, aes(x = ym, ymin = lo_k, ymax = hi_k), alpha = 0.18, fill = "#D95F02") +
+  labs(
+    title = "Monthly Completed USD Net Sales & 12-Month Holdout Forecast",
+    x = "Month",
+    y = "Net Sales (USD Thousands)",
+    color = "Series"
+  ) +
+  theme_minimal()
+```
+
+## 6. Limitations, Ethics & Recommendations
+- Direct customer PII fields (`customer_name`, `customer_id`, `customer_postal_code`) are excluded from `05_Cleaned_Dataset.csv`, and non-completed orders or non-USD currencies were filtered out so delivery durations and sales totals are analyzed on a consistent basis.
+- Because the underlying dataset is observational, regression and classification outputs should inform operational triage and SLA review rather than be treated as causal proof.
